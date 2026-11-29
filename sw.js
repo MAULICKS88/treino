@@ -1,7 +1,7 @@
 // Service worker: guarda os jogos no celular para funcionarem sem internet.
 // Estratégia "rede primeiro": com internet, sempre pega a versão mais nova
 // (e atualiza o cache); sem internet, usa a cópia guardada.
-const CACHE = 'treino-v1';
+const CACHE = 'treino-v2';
 const ARQUIVOS = [
   './',
   './index.html',

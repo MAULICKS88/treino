@@ -101,6 +101,9 @@ input[type=range] { accent-color: var(--blue); width: 130px; }
 .miclive .lvl { width: 46px; height: 6px; border-radius: 3px; background: var(--fill-2); overflow: hidden; display: inline-block; }
 .miclive .lvl b { display: block; height: 100%; width: 0; background: var(--c-5); transition: width .05s linear; }
 .miclive .nt { font-weight: 700; min-width: 64px; text-align: left; }
+.miclive .sens { border: 0; background: var(--fill); color: var(--ink-2); border-radius: 999px; padding: 4px 10px;
+  font: 600 12px var(--sans); cursor: pointer; }
+.miclive .sens:hover { background: var(--fill-2); }
 .sync-state { font-size: 12.5px; color: var(--muted); }
 .sync-state:empty { display: none; }
 .sync-state.ok { color: var(--ok); font-weight: 600; }
@@ -437,7 +440,7 @@ details.help p .ic { color: var(--ink-2); }
   <span class="vsep" aria-hidden="true"></span>
     <label><input type="checkbox" id="opt-names" checked> nomes no braço</label>
     <button class="midi" id="mic-btn" type="button" title="Ouvir o seu violão pelo microfone, uma nota de cada vez">Microfone</button>
-    <span class="miclive" id="mic-live" hidden title="Volume e nota que o microfone está ouvindo"><i class="lvl"><b id="mic-lvl"></b></i><span class="nt" id="mic-note">·</span></span>
+    <span class="miclive" id="mic-live" hidden title="Volume e nota que o microfone está ouvindo"><i class="lvl"><b id="mic-lvl"></b></i><span class="nt" id="mic-note">·</span><button class="sens" id="mic-sens" type="button" title="Sensibilidade do microfone: Alta se ele não ouve as notas (celular longe, toque suave); Baixa se aparecem notas que você não tocou (sala barulhenta)">sensib.: normal</button></span>
 </section>
 <section class="opts" data-show="imp">
   <label>progressão <select id="imp-prog"></select></label>
@@ -827,27 +830,65 @@ function click(t0, acc, dest) {
 }
 
 /* =========================================================== microfone */
-// ouve o violão, uma nota de cada vez. A cada ataque, compara o espectro de antes com o de depois
-// e procura a nota cujos harmônicos (f, 2f, 3f...) explicam o som que entrou, mesmo com outras cordas ainda soando
+// Ouve o instrumento de verdade, uma nota de cada vez.
+// 1) ATAQUE: detectado pela mudança no espectro (fluxo espectral), não só pelo volume. Assim uma
+//    corda nova aparece mesmo com as anteriores ainda soando alto, e notas suaves também contam.
+// 2) NOTA: a cada ataque, compara o espectro de antes com o de depois e procura a nota cujos
+//    harmônicos (f, 2f, 3f...) explicam o som que entrou.
 const MIC = { on: false, stream: null, src: null, an: null, tbuf: null, fbuf: null, nb: 0, binHz: 0, timer: 0, onNote: null,
-  noise: 0, calib: [], calibUntil: 0, hist: [], prevMag: null, pending: null, lastOnset: -1e9, quietUntil: 0, shown: null, last: -1, prevNote: -1,
-  blank: [] };
+  lo: 40, hi: 88, sens: 1.35, lastNoteAt: -1e9, noise: 0, calib: [], calibUntil: 0, hist: [], prevMag: null, pending: null, lastOnset: -1e9,
+  quietUntil: 0, shown: null, last: -1, prevNote: -1, blank: [],
+  // fluxo espectral (FFT curta de 2048 pontos, ~43 ms)
+  fN: 2048, fWin: null, fRe: null, fIm: null, fPrev: null, fNoise: null, fCal: [], fluxHist: [], fluxFloor: 0, fluxPrev: 0 };
+function micFFT(re, im) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) { let bit = n >> 1; for (; j & bit; bit >>= 1) j ^= bit; j ^= bit;
+    if (i < j) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; } }
+  for (let len = 2; len <= n; len <<= 1) {
+    const ang = -2 * Math.PI / len, wr = Math.cos(ang), wi = Math.sin(ang), h = len >> 1;
+    for (let i = 0; i < n; i += len) { let cr = 1, ci = 0;
+      for (let k = 0; k < h; k++) {
+        const a = i + k, b = a + h, br = re[b] * cr - im[b] * ci, bi = re[b] * ci + im[b] * cr;
+        re[b] = re[a] - br; im[b] = im[a] - bi; re[a] += br; im[a] += bi;
+        const t = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = t; } } }
+}
+// espectro curto dos últimos ~43 ms (só a faixa útil: ~60 Hz a ~6 kHz)
+function micShort() {
+  const N = MIC.fN, b = MIC.tbuf, off = b.length - N, re = MIC.fRe, im = MIC.fIm;
+  for (let i = 0; i < N; i++) { re[i] = b[off + i] * MIC.fWin[i]; im[i] = 0; }
+  micFFT(re, im);
+  const k0 = 3, k1 = 256, out = new Float32Array(k1 - k0);
+  for (let k = k0; k < k1; k++) out[k - k0] = Math.hypot(re[k], im[k]);
+  return out;
+}
+// quanto de energia NOVA apareceu desde a leitura anterior (em escala log, relativa ao ruído da sala)
+function micFlux(sp) {
+  const nf = MIC.fNoise, p = MIC.fPrev; let f = 0;
+  if (p) for (let i = 0; i < sp.length; i++) {
+    const a = Math.log(1 + sp[i] / nf[i]), b = Math.log(1 + p[i] / nf[i]);
+    if (a > b) f += a - b;
+  }
+  MIC.fPrev = sp;
+  return f;
+}
 function micMag() {
   MIC.an.getFloatFrequencyData(MIC.fbuf);
   const mag = new Float32Array(MIC.nb);
   for (let i = 0; i < MIC.nb; i++) { const db = MIC.fbuf[i]; mag[i] = db > -200 ? Math.pow(10, db / 20) : 0; }
   return mag;
 }
+// maior valor do espectro perto da frequência f (± 0,3 semitom)
 function micPeak(mag, f) {
   const lo = Math.max(1, Math.floor(f * 0.983 / MIC.binHz)), hi = Math.ceil(f * 1.017 / MIC.binHz);
   let best = 0;
   for (let i = lo; i <= hi && i < mag.length; i++) if (mag[i] > best) best = mag[i];
   return best;
 }
+// soma os harmônicos de cada nota candidata e desconta os meio-harmônicos (assim a oitava de cima não ganha)
 function micGuess(diff) {
   const fmax = MIC.nb * MIC.binHz;
   let best = -1, bestS = 0; const all = [], sc = {};
-  for (let m = 96; m >= 33; m--) {
+  for (let m = MIC.hi; m >= MIC.lo; m--) {      // só a extensão do instrumento; de cima para baixo: no empate fica a mais aguda
     const f = 440 * Math.pow(2, (m - 69) / 12);
     let s = 0;
     for (let h = 1; h <= 10 && h * f < fmax; h++) s += Math.sqrt(micPeak(diff, h * f)) - Math.sqrt(micPeak(diff, (h - 0.5) * f));
@@ -856,27 +897,36 @@ function micGuess(diff) {
   }
   all.sort((a, b) => a - b);
   const top = all[Math.floor(all.length * 0.9)];
+  // a vencedora pode ser um harmônico (2º, 3º, 4º) da nota tocada, quando a fundamental se mistura com outra corda:
+  // se a nota uma oitava, uma 12ª ou duas oitavas abaixo pontua quase igual e tem a fundamental presente, é ela
   let mx = 0; for (let i = 0; i < diff.length; i++) if (diff[i] > mx) mx = diff[i];
-  [12, 19, 24].forEach(k => {
-    const lo = best - k; if (best < 0 || sc[lo] == null) return;
+  // O microfone do celular corta os graves, então a fundamental pode sumir: vale também um harmônico da
+  // nota de baixo que NÃO seja harmônico da vencedora (ex.: 2f prova a nota grave quando venceu 3f).
+  [[12, 2], [19, 3], [24, 4]].forEach(([k, r]) => {
+    const lo = best - k; if (best < 0 || sc[lo] == null || sc[lo] < 0.75 * bestS) return;
     const fl = 440 * Math.pow(2, (lo - 69) / 12);
-    if (sc[lo] >= 0.75 * bestS && micPeak(diff, fl) >= 0.12 * mx) { best = lo; bestS = Math.max(sc[lo], 0); }
+    let ev = 0; for (let h = 1; h <= 4; h++) if (h % r) ev = Math.max(ev, micPeak(diff, h * fl));
+    if (ev >= 0.12 * mx) { best = lo; bestS = Math.max(sc[lo], 0); }
   });
   return { m: best, s: bestS, top: top };
 }
-function micSure(g, mx) { return g.m >= 0 && mx > 0 && g.s >= 2 * Math.sqrt(mx) && g.s >= 2.4 * g.top; }
+// nota de verdade: forte em relação ao maior pico e bem acima das outras candidatas
+function micSure(g, mx) { return g.m >= 0 && mx > 0 && g.s >= 2 * Math.sqrt(mx) && g.s >= 1.8 * g.top; }
 function micDecide(mag) {
   const p = MIC.pending; MIC.pending = null;
   const diff = new Float32Array(mag.length); let mx = 0;
   for (let i = 0; i < mag.length; i++) { const d = mag[i] - p.before[i]; if (d > 0) { diff[i] = d; if (d > mx) mx = d; } }
   let g = micGuess(diff);
   if (!micSure(g, mx)) {
+    // a mesma nota tocada de novo enquanto ainda soa: o espectro quase não muda, então olha o som inteiro
     let mx2 = 0; for (let i = 0; i < mag.length; i++) if (mag[i] > mx2) mx2 = mag[i];
     const g2 = micGuess(mag);
-    if (!(MIC.prevNote >= 0 && micSure(g2, mx2) && mod12(g2.m) === mod12(MIC.prevNote))) return;
+    if (!(MIC.prevNote >= 0 && micSure(g2, mx2) && mod12(g2.m) === mod12(MIC.prevNote))) return;   // batida, ruído
     g = g2;
   }
-  MIC.last = MIC.prevNote = g.m;
+  const t = performance.now();
+  if (g.m === MIC.prevNote && t - MIC.lastNoteAt < 220) return;    // o mesmo ataque contado duas vezes
+  MIC.last = MIC.prevNote = g.m; MIC.lastNoteAt = t;
   if (MIC.onNote) MIC.onNote(g.m);
 }
 function micShow(rms, m) {
@@ -894,13 +944,28 @@ function micTick() {
   if (!MIC.on) return;
   const b = MIC.tbuf; MIC.an.getFloatTimeDomainData(b);
   let e = 0; for (let i = b.length - 1536; i < b.length; i++) e += b[i] * b[i];
-  const rms = Math.sqrt(e / 1536), now = performance.now(), mag = micMag();
-  if (now < MIC.calibUntil) { MIC.calib.push(rms); MIC.prevMag = mag; micShow(rms, -1); return; }
-  if (MIC.calib.length) { MIC.calib.sort((x, y) => x - y); MIC.noise = MIC.calib[MIC.calib.length >> 1]; MIC.calib = []; MIC.hist = []; MIC.shown = null; }
-  const gate = Math.max(0.004, MIC.noise * 4);
+  const rms = Math.sqrt(e / 1536), now = performance.now(), mag = micMag(), sp = micShort();
+  // primeiro mede o ruído da sala (volume e espectro)
+  if (now < MIC.calibUntil) { MIC.calib.push(rms); MIC.fCal.push(sp); MIC.prevMag = mag; micShow(rms, -1); return; }
+  if (MIC.calib.length) {
+    MIC.calib.sort((x, y) => x - y); MIC.noise = MIC.calib[MIC.calib.length >> 1]; MIC.calib = [];
+    const nf = new Float32Array(sp.length);
+    for (let i = 0; i < nf.length; i++) { const v = MIC.fCal.map(s => s[i]).sort((x, y) => x - y); nf[i] = Math.max(v[v.length >> 1], 1e-7) * 2; }
+    MIC.fNoise = nf; MIC.fCal = []; MIC.fPrev = null; MIC.fluxHist = []; MIC.hist = []; MIC.shown = null;
+  }
+  const flux = micFlux(sp);
+  // limiar adaptativo: acima do "chiado" normal do fluxo nos últimos ~1,5 s
+  MIC.fluxHist.push(flux); if (MIC.fluxHist.length > 40) MIC.fluxHist.shift();
+  const sorted = MIC.fluxHist.slice().sort((x, y) => x - y), med = sorted[sorted.length >> 1];
+  const fThr = (med * 2.2 + 12) / MIC.sens;
+  const gate = Math.max(0.0006, MIC.noise * 2) / MIC.sens;
   MIC.hist.push(rms); if (MIC.hist.length > 3) MIC.hist.shift();
   const ref = MIC.hist.length >= 3 ? Math.min(MIC.hist[0], MIC.hist[1]) : (MIC.hist.length === 2 ? MIC.hist[0] : 0);
-  const onset = now >= MIC.quietUntil && rms > gate && rms > ref * 1.35 + 0.001 && now - MIC.lastOnset > 110;
+  // ataque: o espectro ganha energia nova de repente (ou o volume sobe de repente)
+  const byFlux = flux > fThr && flux > MIC.fluxPrev * 1.15;
+  const byRms = rms > ref * 1.35 + 0.001;
+  const onset = now >= MIC.quietUntil && rms > gate && (byFlux || byRms) && now - MIC.lastOnset > 110;
+  MIC.fluxPrev = flux;
   if (MIC.pending && (onset || now >= MIC.pending.at)) micDecide(mag);
   if (onset) { MIC.lastOnset = now; if (!micBlanked(now)) MIC.pending = { at: now + 100, before: MIC.prevMag }; }
   MIC.prevMag = mag;
@@ -927,14 +992,32 @@ async function micToggle() {
   MIC.src.connect(MIC.an); MIC.an.connect(mute); mute.connect(AC.destination);
   MIC.tbuf = new Float32Array(MIC.an.fftSize); MIC.fbuf = new Float32Array(MIC.an.frequencyBinCount);
   MIC.binHz = AC.sampleRate / MIC.an.fftSize; MIC.nb = Math.min(MIC.an.frequencyBinCount, Math.ceil(8000 / MIC.binHz));
+  MIC.fWin = new Float32Array(MIC.fN); for (let i = 0; i < MIC.fN; i++) MIC.fWin[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / MIC.fN);
+  MIC.fRe = new Float64Array(MIC.fN); MIC.fIm = new Float64Array(MIC.fN);
   Object.assign(MIC, { on: true, onNote: m => press(m, null, true), calib: [], hist: [], calibUntil: performance.now() + 700, prevMag: null, pending: null,
-    lastOnset: -1e9, last: -1, prevNote: -1, shown: null, blank: [] });
+    lastOnset: -1e9, last: -1, prevNote: -1, shown: null, fCal: [], fPrev: null, fluxHist: [], fluxPrev: 0, lastNoteAt: -1e9, blank: [] });
   MIC.timer = setInterval(micTick, 35);
   b.classList.add('on'); b.textContent = 'Ouvindo';
   $('mic-live').hidden = false;
   setMsg('Microfone ligado. Fique um instante em silêncio para ele medir o ruído da sala e depois toque <b>uma nota de cada vez</b>.' +
     (CFG.tab === 'imp' && !CFG.phones ? ' <span class="mut">Com a base na caixa de som, ele ignora o instante de cada batida. Toque um pouco depois da troca ou use fone de ouvido.</span>' : ''));
 }
+
+// sensibilidade do microfone: normal / alta (microfone fraco ou longe) / baixa (sala barulhenta)
+const MIC_SENS = [['normal', 1.35], ['alta', 1.9], ['baixa', 0.9]];
+let micSensIdx = 0;
+try { micSensIdx = Math.max(0, MIC_SENS.findIndex(s => s[0] === localStorage.getItem('mic_sensibilidade'))); } catch (e) {}
+function micSensApply() {
+  MIC.sens = MIC_SENS[micSensIdx][1];
+  const b = $('mic-sens'); if (b) b.textContent = 'sensib.: ' + MIC_SENS[micSensIdx][0];
+}
+document.addEventListener('click', ev => {
+  if (!ev.target || ev.target.id !== 'mic-sens') return;
+  micSensIdx = (micSensIdx + 1) % MIC_SENS.length;
+  try { localStorage.setItem('mic_sensibilidade', MIC_SENS[micSensIdx][0]); } catch (e) {}
+  micSensApply();
+});
+micSensApply();
 
 /* ============================================================== braço */
 const NX0 = 80, NX1 = 990, SPAN = (NX1 - NX0) / (1 - Math.pow(2, -FRETS / 12));
