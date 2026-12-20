@@ -447,6 +447,11 @@ label.row:hover { background: var(--paper-2); }
 .ex-title { font-weight: 600; font-size: 17px; }
 .ex-formula { color: var(--ink-2); font-size: 14px; margin-top: 3px; }
 .ex-formula b { color: var(--ink); font-weight: 600; }
+/* padrão do campo com o espaçamento da escala (T tom, st semitom), nas cores da fase Escala do tom */
+.ex-formula.patt { line-height: 1.9; }
+.pst { font-style: normal; font-size: 12.5px; font-weight: 600; color: var(--ink-3); margin: 0 2px; }
+.pst.st { color: var(--accent); }
+.pvolta { font-size: 12.5px; color: var(--ink-3); white-space: nowrap; }
 .ex-play { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .ex-play .btn { padding: 8px 15px; font-size: 14px; }
 .ex-key { display: inline-flex; gap: 8px; align-items: center; font-size: 13.5px; color: var(--ink-2); margin-right: 4px; }
@@ -5166,13 +5171,16 @@ function explainCampo() {
   const all = [0,1,2,3,4,5,6].map(d => fieldMidis(K, d, sev)).concat([fieldMidis(K, 0, sev, false, true)]);
   const cad = [0, 3, 4, 0].map((d, i) => fieldMidis(K, d, sev, !maj && i === 2));
   const ex = F[1], sc = K.notes;
-  const patt = F.map(ch => ({ maj: 'maior', min: 'menor', dim: 'diminuto', maj7: '7M', dom7: '7', m7: 'm7', m7b5: 'm7(♭5)' }[ch.q] || ch.q)).join(' · ');
+  // o padrão do campo com o espaçamento da escala entre um grau e o seguinte: T é tom, st é semitom
+  const QN = { maj: 'maior', min: 'menor', dim: 'diminuto', maj7: '7M', dom7: '7', m7: 'm7', m7b5: 'm7(♭5)' };
+  const stp = s => `<i class="pst${s === 'st' ? ' st' : ''}" title="${s === 'st' ? 'semitom' : 'tom'}">${s}</i>`;
+  const patt = F.map((ch, i) => `<b>${QN[ch.q] || ch.q}</b> ${stp(R.recipe[i])} `).join('') + `<span class="pvolta">volta ao ${maj ? 'I' : 'i'}</span>`;
   $('ex-kick').textContent = 'Entenda o campo harmônico';
   $('explain').innerHTML = `
     <div class="ex-head">
       <div class="ex-sym">Campo ${R.pt}</div>
       <div><div class="ex-title">Um acorde em cada nota da escala</div>
-        <div class="ex-formula">Padrão <b>${patt}</b></div></div>
+        <div class="ex-formula patt">Padrão ${patt}</div></div>
       <div class="ex-play">${exKeyPicker('ex-key', exKeyIdx())}<button class="btn" type="button" data-seq="${all.map(c => c.join(',')).join('|')}"><i class="ic ic-play"></i>Ouvir o campo</button>
         <button class="btn" type="button" data-seq="${cad.map(c => c.join(',')).join('|')}"><i class="ic ic-play"></i>Cadência ${maj ? 'I · IV · V · I' : 'i · iv · V · i'}</button></div>
     </div>
