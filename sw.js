@@ -1,7 +1,8 @@
 // Service worker: guarda os jogos no celular para funcionarem sem internet.
-// Estratégia "rede primeiro": com internet, sempre pega a versão mais nova
-// (e atualiza o cache); sem internet, usa a cópia guardada.
-const CACHE = 'treino-v7';
+// Estratégia "rede primeiro": com internet, sempre confere no site se há versão nova
+// (sem aceitar a cópia que o navegador guardou por conta própria) e atualiza o cache.
+// Sem internet, usa a cópia guardada.
+const CACHE = 'treino-v8';
 const ARQUIVOS = [
   './',
   './index.html',
@@ -16,7 +17,12 @@ const ARQUIVOS = [
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ARQUIVOS)).then(() => self.skipWaiting()));
+  // 'reload': cada arquivo vem do site, e não da memória do navegador, para a cópia guardada ser a mais nova
+  e.waitUntil(
+    caches.open(CACHE)
+      .then((c) => c.addAll(ARQUIVOS.map((u) => new Request(u, { cache: 'reload' }))))
+      .then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener('activate', (e) => {
@@ -27,6 +33,9 @@ self.addEventListener('activate', (e) => {
   );
 });
 
+// resposta que veio de um redirecionamento não pode abrir uma página: vira uma cópia limpa
+const limpa = (r) => (r.redirected ? r.blob().then((b) => new Response(b, { status: r.status, statusText: r.statusText, headers: r.headers })) : r);
+
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET') return;
@@ -35,8 +44,10 @@ self.addEventListener('fetch', (e) => {
   const fonte = url.hostname.endsWith('fonts.googleapis.com') || url.hostname.endsWith('fonts.gstatic.com');
   if (!mesmoSite && !fonte) return;
 
+  // 'no-cache': o navegador pergunta ao site se o arquivo mudou antes de usar a cópia dele
+  const rede = mesmoSite ? fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' }).then(limpa) : fetch(req);
   e.respondWith(
-    fetch(req)
+    rede
       .then((resp) => {
         if (resp && (resp.ok || resp.type === 'opaque')) {
           const copia = resp.clone();
