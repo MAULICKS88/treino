@@ -11,7 +11,7 @@
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%23241E1A'/><g fill='none' stroke='%23F3EBDC' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round' transform='translate(8 9) scale(2)'><path d='M9 18V5l12-2v13'/><circle cx='6' cy='18' r='3'/><circle cx='18' cy='16' r='3'/></g></svg>">
 <script>
 /* aplica o modo noturno antes de desenhar a página, para ela não piscar clara */
-try { if (JSON.parse(localStorage.getItem('campo_harmonico_cfg') || '{}').theme === 'noite') document.documentElement.dataset.theme = 'noite'; } catch (e) {}
+try { if ((localStorage.getItem('jogos_tema') || JSON.parse(localStorage.getItem('campo_harmonico_cfg') || '{}').theme) === 'noite') document.documentElement.dataset.theme = 'noite'; } catch (e) {}
 </script>
 <style>
 /* Literata (SIL Open Font License), só os caracteres latinos, embutida para o jogo abrir sem internet */
@@ -5424,7 +5424,7 @@ document.addEventListener('click', e => {
     else if (a === 'pick') popOpen('pop-musica', $('mus-btn'));
     return;
   }
-  const th = e.target.closest('#seg-theme button'); if (th) { setTheme(th.dataset.th); saveCfg(); return; }
+  const th = e.target.closest('#seg-theme button'); if (th) { setTheme(th.dataset.th); saveCfg(); try { localStorage.setItem('jogos_tema', CFG.theme); } catch (er) {} return; }
   const mm = e.target.closest('#seg-mode button');
   if (mm) { if (mm.dataset.m !== CFG.mode) { CFG.mode = mm.dataset.m; CFG.impKey = 0; saveCfg(); fillSelects(); G.K2 = null; setTab(CFG.tab); } return; }
   const ds = e.target.closest('#seg-des button');
@@ -5528,7 +5528,8 @@ window.addEventListener('resize', () => {
 window.addEventListener('scroll', popPlace, { passive: true });
 
 /* =============================================================== início */
-setTheme(CFG.theme);
+// a aparência é a mesma em todos os jogos: vale a escolha guardada em comum, se houver
+{ let jt = null; try { jt = localStorage.getItem('jogos_tema'); } catch (e) {} setTheme(jt || CFG.theme); }
 setKB(60, 83, false);
 $('opt-ord').checked = CFG.ord; $('opt-scale').checked = CFG.showScale; $('opt-sev').checked = CFG.sev; $('imp-met').checked = CFG.met;
 $('imp-bpm').value = CFG.bpm; $('imp-bpm-v').textContent = CFG.bpm;
